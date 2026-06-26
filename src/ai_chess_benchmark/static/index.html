@@ -1,0 +1,473 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>AI Chess Benchmark</title>
+    <style>
+      :root {
+        color-scheme: dark;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        background: #111827;
+        color: #f9fafb;
+      }
+
+      body {
+        margin: 0;
+        padding: 24px;
+      }
+
+      main {
+        display: grid;
+        gap: 24px;
+        grid-template-columns: minmax(320px, 520px) minmax(320px, 1fr);
+      }
+
+      section {
+        background: #1f2937;
+        border: 1px solid #374151;
+        border-radius: 16px;
+        padding: 18px;
+      }
+
+      label {
+        display: grid;
+        gap: 6px;
+        margin-bottom: 12px;
+      }
+
+      input,
+      select,
+      button {
+        border: 1px solid #4b5563;
+        border-radius: 10px;
+        padding: 10px 12px;
+        background: #111827;
+        color: #f9fafb;
+        font: inherit;
+      }
+
+      button {
+        cursor: pointer;
+        background: #2563eb;
+        border-color: #2563eb;
+      }
+
+      button.secondary {
+        background: #374151;
+        border-color: #4b5563;
+      }
+
+      button.danger {
+        background: #dc2626;
+        border-color: #dc2626;
+      }
+
+      .row {
+        display: flex;
+        gap: 10px;
+        flex-wrap: wrap;
+      }
+
+      .board {
+        display: grid;
+        grid-template-columns: repeat(8, 1fr);
+        grid-template-rows: repeat(8, 1fr);
+        width: min(100%, 520px);
+        aspect-ratio: 1;
+        border: 2px solid #111827;
+      }
+
+      .square {
+        display: grid;
+        place-items: center;
+        font-family: "Apple Symbols", "Segoe UI Symbol", "Noto Sans Symbols 2", serif;
+        font-size: clamp(26px, 5vw, 48px);
+        line-height: 1;
+        text-shadow: 0 1px 2px rgb(0 0 0 / 45%);
+        min-width: 0;
+        min-height: 0;
+        overflow: hidden;
+      }
+
+      .light {
+        background: #d1d5db;
+        color: #111827;
+      }
+
+      .dark {
+        background: #6b7280;
+        color: #f9fafb;
+      }
+
+      .piece {
+        font-weight: 700;
+      }
+
+      .piece.white-piece {
+        color: #f8fafc;
+      }
+
+      .piece.black-piece {
+        color: #111827;
+      }
+
+      pre {
+        overflow: auto;
+        background: #111827;
+        border-radius: 12px;
+        padding: 12px;
+      }
+
+      .muted {
+        color: #9ca3af;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>AI Chess Benchmark</h1>
+    <main>
+      <section>
+        <h2>Match Setup</h2>
+        <label>
+          Mode
+          <select id="mode">
+            <option value="human_vs_bot">Human vs Bot</option>
+            <option value="bot_vs_bot">Bot vs Bot</option>
+          </select>
+        </label>
+        <label>
+          White
+          <select id="white"></select>
+        </label>
+        <label>
+          White Agent Elo
+          <select id="whiteElo"></select>
+        </label>
+        <label>
+          Black
+          <select id="black"></select>
+        </label>
+        <label>
+          Black Agent Elo
+          <select id="blackElo"></select>
+        </label>
+        <div class="row">
+          <button id="newMatch">New Match</button>
+          <button id="advance" class="secondary">Advance Bot</button>
+          <button id="advanceMany" class="secondary">Advance 10 Plies</button>
+          <button id="fastForward" class="secondary">Fast Forward</button>
+        </div>
+
+        <h2>Human Move</h2>
+        <div class="row">
+          <input id="move" placeholder="e2e4" />
+          <button id="submitMove">Submit Move</button>
+        </div>
+        <p class="muted">Moves use UCI notation, for example e2e4 or e7e8q.</p>
+
+        <h2>Status</h2>
+        <pre id="status">No match yet.</pre>
+      </section>
+
+      <section>
+        <h2>Board</h2>
+        <div id="board" class="board"></div>
+        <h2>Move History</h2>
+        <pre id="history"></pre>
+        <h2>Recent Events</h2>
+        <pre id="events"></pre>
+      </section>
+    </main>
+
+    <script>
+      const boardEl = document.querySelector("#board");
+      const statusEl = document.querySelector("#status");
+      const historyEl = document.querySelector("#history");
+      const eventsEl = document.querySelector("#events");
+      const modeEl = document.querySelector("#mode");
+      const whiteEl = document.querySelector("#white");
+      const blackEl = document.querySelector("#black");
+      const whiteEloEl = document.querySelector("#whiteElo");
+      const blackEloEl = document.querySelector("#blackElo");
+      const moveEl = document.querySelector("#move");
+      const fastForwardEl = document.querySelector("#fastForward");
+      let matchId = null;
+      let agents = [];
+      let fastForwardTimer = null;
+
+      const pieceByFen = {
+        P: "♟",
+        N: "♞",
+        B: "♝",
+        R: "♜",
+        Q: "♛",
+        K: "♚",
+        p: "♟",
+        n: "♞",
+        b: "♝",
+        r: "♜",
+        q: "♛",
+        k: "♚",
+      };
+
+      async function request(path, options = {}) {
+        const response = await fetch(path, {
+          headers: { "Content-Type": "application/json" },
+          ...options,
+        });
+        const payload = await response.json();
+        if (!response.ok) {
+          throw new Error(payload.detail || response.statusText);
+        }
+        return payload;
+      }
+
+      function playerOptions() {
+        const localAgents = agents.filter((agent) => agent.source === "local");
+        const hasPatricia = agents.some((agent) => agent.id.startsWith("patricia_"));
+        return [
+          { value: "human", label: "Human" },
+          ...localAgents.map((agent) => ({
+            value: `deterministic_agent:${agent.id}`,
+            label: `Deterministic: ${agent.name}`,
+          })),
+          ...(hasPatricia ? [{ value: "patricia_elo", label: "Patricia by Elo" }] : []),
+          { value: "llm_agent", label: "LLM Agent: fake provider" },
+        ];
+      }
+
+      function populatePlayers() {
+        const options = playerOptions();
+        for (const select of [whiteEl, blackEl]) {
+          select.innerHTML = "";
+          for (const option of options) {
+            const element = document.createElement("option");
+            element.value = option.value;
+            element.textContent = option.label;
+            select.appendChild(element);
+          }
+        }
+        whiteEl.value = "human";
+        blackEl.value = options.some((option) => option.value === "patricia_elo")
+          ? "patricia_elo"
+          : "deterministic_agent:material_greedy";
+        populateEloSelectors();
+        updateEloSelectors();
+      }
+
+      function populateEloSelectors() {
+        const patriciaElos = agents
+          .filter((agent) => agent.id.startsWith("patricia_") && agent.advertised_elo)
+          .map((agent) => agent.advertised_elo)
+          .sort((left, right) => left - right);
+        for (const select of [whiteEloEl, blackEloEl]) {
+          select.innerHTML = "";
+          for (const elo of patriciaElos) {
+            const element = document.createElement("option");
+            element.value = String(elo);
+            element.textContent = `${elo} Elo`;
+            select.appendChild(element);
+          }
+        }
+        whiteEloEl.value = "1200";
+        blackEloEl.value = "1200";
+      }
+
+      function updateEloSelectors() {
+        whiteEloEl.disabled = whiteEl.value !== "patricia_elo";
+        blackEloEl.disabled = blackEl.value !== "patricia_elo";
+      }
+
+      function applyModeDefaults() {
+        if (modeEl.value === "human_vs_bot") {
+          whiteEl.value = "human";
+          blackEl.value = playerOptions().some((option) => option.value === "patricia_elo")
+            ? "patricia_elo"
+            : "deterministic_agent:material_greedy";
+        } else {
+          whiteEl.value = playerOptions().some((option) => option.value === "patricia_elo")
+            ? "patricia_elo"
+            : "deterministic_agent:seeded_random";
+          blackEl.value = "llm_agent";
+        }
+        updateEloSelectors();
+      }
+
+      function parsePlayer(value, color) {
+        if (value === "human") {
+          return { kind: "human", name: `${color} Human` };
+        }
+        if (value === "llm_agent") {
+          return { kind: "llm_agent", name: `${color} LLM Agent` };
+        }
+        if (value === "patricia_elo") {
+          const elo = color === "White" ? whiteEloEl.value : blackEloEl.value;
+          return {
+            kind: "deterministic_agent",
+            agent_id: `patricia_${elo}`,
+            name: `${color} Patricia ${elo}`,
+          };
+        }
+        const [, agentId] = value.split(":");
+        return { kind: "deterministic_agent", agent_id: agentId, name: agentId };
+      }
+
+      async function createMatch() {
+        const payload = {
+          white: parsePlayer(whiteEl.value, "White"),
+          black: parsePlayer(blackEl.value, "Black"),
+        };
+        const created = await request("/matches", {
+          method: "POST",
+          body: JSON.stringify(payload),
+        });
+        stopFastForward();
+        matchId = created.match_id;
+        render(created.state);
+      }
+
+      async function refresh() {
+        if (!matchId) return;
+        render(await request(`/matches/${matchId}`));
+      }
+
+      async function advance(maxPlies) {
+        if (!matchId) return;
+        const result = await request(`/matches/${matchId}/advance?max_plies=${maxPlies}`, {
+          method: "POST",
+        });
+        render(result.state);
+      }
+
+      async function fastForwardStep() {
+        if (!matchId) {
+          stopFastForward();
+          return;
+        }
+
+        const result = await request(`/matches/${matchId}/advance?max_plies=1`, {
+          method: "POST",
+        });
+        render(result.state);
+
+        if (result.advanced_plies === 0 || result.state.game_over || result.state.waiting_for_human) {
+          stopFastForward();
+        }
+      }
+
+      function toggleFastForward() {
+        if (fastForwardTimer) {
+          stopFastForward();
+          return;
+        }
+
+        fastForwardEl.textContent = "Stop Fast Forward";
+        fastForwardEl.classList.add("danger");
+        fastForwardTimer = window.setInterval(() => {
+          fastForwardStep().catch((error) => {
+            stopFastForward();
+            alert(error);
+          });
+        }, 350);
+        fastForwardStep().catch((error) => {
+          stopFastForward();
+          alert(error);
+        });
+      }
+
+      function stopFastForward() {
+        if (fastForwardTimer) {
+          window.clearInterval(fastForwardTimer);
+          fastForwardTimer = null;
+        }
+        fastForwardEl.textContent = "Fast Forward";
+        fastForwardEl.classList.remove("danger");
+      }
+
+      async function submitMove() {
+        if (!matchId || !moveEl.value.trim()) return;
+        const result = await request(`/matches/${matchId}/human-move`, {
+          method: "POST",
+          body: JSON.stringify({
+            move: moveEl.value.trim(),
+            auto_advance: true,
+            max_auto_plies: 1,
+          }),
+        });
+        moveEl.value = "";
+        render(result.state);
+      }
+
+      function render(match) {
+        renderBoard(match.state.fen);
+        statusEl.textContent = JSON.stringify(
+          {
+            match_id: match.match_id,
+            game_id: match.game_id,
+            turn: match.current_color,
+            current_player: match.current_player.name || match.current_player.kind,
+            waiting_for_human: match.waiting_for_human,
+            result: match.state.result,
+            winner: match.state.winner,
+            legal_moves: match.state.legal_moves,
+          },
+          null,
+          2,
+        );
+        historyEl.textContent = match.state.move_history_san.join(" ") || "No moves yet.";
+        eventsEl.textContent = JSON.stringify(match.events, null, 2);
+      }
+
+      function renderBoard(fen) {
+        const placement = fen.split(" ")[0];
+        boardEl.innerHTML = "";
+        const squares = [];
+        for (const char of placement) {
+          if (char === "/") continue;
+          if (Number.isInteger(Number(char))) {
+            for (let index = 0; index < Number(char); index += 1) squares.push("");
+          } else {
+            squares.push({ glyph: pieceByFen[char] || char, color: char === char.toUpperCase() ? "white" : "black" });
+          }
+        }
+
+        for (let index = 0; index < 64; index += 1) {
+          const rank = Math.floor(index / 8);
+          const file = index % 8;
+          const square = document.createElement("div");
+          square.className = `square ${(rank + file) % 2 === 0 ? "light" : "dark"}`;
+          if (squares[index]) {
+            const piece = document.createElement("span");
+            piece.className = `piece ${squares[index].color}-piece`;
+            piece.textContent = squares[index].glyph;
+            square.appendChild(piece);
+          }
+          boardEl.appendChild(square);
+        }
+      }
+
+      document.querySelector("#newMatch").addEventListener("click", () => createMatch().catch(alert));
+      document.querySelector("#advance").addEventListener("click", () => advance(1).catch(alert));
+      document.querySelector("#advanceMany").addEventListener("click", () => advance(10).catch(alert));
+      fastForwardEl.addEventListener("click", toggleFastForward);
+      document.querySelector("#submitMove").addEventListener("click", () => submitMove().catch(alert));
+      moveEl.addEventListener("keydown", (event) => {
+        if (event.key === "Enter") submitMove().catch(alert);
+      });
+      modeEl.addEventListener("change", applyModeDefaults);
+      whiteEl.addEventListener("change", updateEloSelectors);
+      blackEl.addEventListener("change", updateEloSelectors);
+
+      request("/agents")
+        .then((payload) => {
+          agents = payload;
+          populatePlayers();
+          applyModeDefaults();
+        })
+        .catch((error) => {
+          statusEl.textContent = error.message;
+        });
+    </script>
+  </body>
+</html>

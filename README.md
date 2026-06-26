@@ -1,6 +1,8 @@
 # AI Chess Benchmark
 
-API-first software for benchmarking LLM chess play against deterministic agents.
+WIP tool for benchmarking LLM chess play against deterministic agents.
+
+Goal is to see how changes to the way data is provided to LLMs changes their chess capibilities
 
 ## Development
 
